@@ -24,8 +24,8 @@ __license__ = "GPLv3"
 #include <stdio.h>
 #include <string.h>
 
-/* 32 MB is the maximum supported size for SSF2 mapper */
-#define MAX_ROM_SIZE 0x2000000
+/* Everdrive extended SSF ("SEGA SSF") can address up to 128 MB (8-bit bank #). */
+#define MAX_ROM_SIZE 0x8000000
 #define MAX_RAM_SIZE 0x10000
 #define MAX_Z80_RAM_SIZE 8192
 
@@ -102,20 +102,20 @@ extern int gwenesis_sram_write_protect;    /* runtime: 1 = SRAM write-protected 
 extern unsigned int gwenesis_sram_start;   /* first mapped address (always even) */
 extern unsigned int gwenesis_sram_end;     /* last  mapped address */
 
-/* SSF2 Mapper (Super Street Fighter II bankswitching)
+/* SSF2 / Everdrive extended SSF mapper
  *
  * The 4 MB logical ROM space (0x000000-0x3FFFFF) is split into 8 slots of
- * 512 KB each.  Slot 0 (0x000000-0x07FFFF) is always wired to physical bank 0
- * and cannot be remapped.  Slots 1-7 are controlled by byte writes to the
- * odd addresses 0xA130F3, 0xA130F5, 0xA130F7, 0xA130F9, 0xA130FB, 0xA130FD,
- * 0xA130FF respectively.  The value written is the physical 512 KB page number
- * (0-15) to map into that slot.
+ * 512 KB each.  Slots 1-7 are remapped by byte writes to 0xA130F3..0xA130FF.
+ * Official SSF2 keeps slot 0 fixed to physical bank 0.  Header "SEGA SSF"
+ * (Everdrive extended) also remaps slot 0 via 0xA130F1 and accepts a full
+ * 8-bit bank index (up to 128 MB).
  *
  * Reference: https://web.archive.org/web/20130731104452/http://emudocs.org/Genesis/ssf2.txt
  */
-extern int           gwenesis_ssf2_enabled;  /* 1 = SSF2 mapper active */
-extern unsigned char gwenesis_ssf2_banks[8]; /* logical slot → physical 512 KB page */
-extern int           gwenesis_quackshot_map; /* 1 = QuackShot Rev A custom wiring */
+extern int           gwenesis_ssf2_enabled;   /* 1 = SSF mapper active */
+extern int           gwenesis_ssf2_extended;  /* 1 = Everdrive SEGA SSF (slot 0 + 8-bit banks) */
+extern unsigned char gwenesis_ssf2_banks[8];  /* logical slot → physical 512 KB page */
+extern int           gwenesis_quackshot_map;  /* 1 = QuackShot Rev A custom wiring */
 
 /* Initialise the M68K memory_map table.
  * Must be called after load_cartridge() (SRAM/SSF2 flags are used)

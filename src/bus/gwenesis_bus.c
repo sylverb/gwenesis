@@ -97,12 +97,13 @@ int           gwenesis_sram_write_protect= 0; // runtime: register 0xA130F1 bit1
 unsigned int  gwenesis_sram_start        = 0; // SRAM start address, forced even (from ROM header)
 unsigned int  gwenesis_sram_end          = 0; // SRAM end   address (from ROM header)
 
-/* SSF2 Mapper
+/* SSF2 / Everdrive extended SSF mapper
  * 8 slots of 512 KB cover the 4 MB logical ROM space (0x000000-0x3FFFFF).
- * Slot 0 is always physical bank 0 (fixed). Slots 1-7 are remappable via
- * byte writes to 0xA130F3, 0xA130F5, ..., 0xA130FF.
+ * Official SSF2: slot 0 fixed, slots 1-7 via 0xA130F3..FF (historically 4-bit).
+ * SEGA SSF (Everdrive): all 8 slots remappable, 8-bit bank index (GPGX mapper_512k_w).
  */
 int           gwenesis_ssf2_enabled = 0;
+int           gwenesis_ssf2_extended = 0;
 unsigned char gwenesis_ssf2_banks[8];   /* logical slot → physical 512 KB page */
 int           gwenesis_quackshot_map = 0; /* QuackShot Rev A custom ROM wiring */
 
@@ -126,6 +127,38 @@ typedef struct {
 } gwenesis_rom_info_t;
 
 static void set_region(gwenesis_rom_info_t *info);
+
+/* Detect SSF / Everdrive extended SSF from ROM size + console type at 0x100. */
+static void gwenesis_ssf2_detect(unsigned int rom_size)
+{
+  char console[17];
+  int i;
+
+  gwenesis_ssf2_enabled = 0;
+  gwenesis_ssf2_extended = 0;
+  for (i = 0; i < 8; i++)
+    gwenesis_ssf2_banks[i] = (unsigned char)i;
+
+  for (i = 0; i < 16; i++)
+    console[i] = (char)ROM_HEADER_BYTE(0x100 + i);
+  console[16] = '\0';
+
+  /* GPGX: strstr(consoletype, "SEGA SSF") → Everdrive extended mapper_512k_w
+   * (also matches "SEGA SSF2"). Slot 0 remappable; A130F1 is a bank latch. */
+  if (strstr(console, "SEGA SSF") != NULL) {
+    gwenesis_ssf2_enabled = 1;
+    gwenesis_ssf2_extended = 1;
+#if !BUS_DISABLE_LOGGING
+    printf("SEGA SSF extended mapper enabled (ROM size: %u KB)\n",
+           rom_size / 1024u);
+#endif
+  } else if (rom_size > 0x400000u) {
+    gwenesis_ssf2_enabled = 1;
+#if !BUS_DISABLE_LOGGING
+    printf("SSF2 mapper enabled (ROM size: %u KB)\n", rom_size / 1024u);
+#endif
+  }
+}
 
 static unsigned short gwenesis_rom_realchecksum(unsigned int rom_size)
 {
@@ -433,24 +466,7 @@ void load_cartridge()
     gwenesis_sram_detect_from_rom(&info);
     gwenesis_eeprom_autodetect(&info);
 
-    /* ------ SSF2 mapper detection ------ */
-    /*
-     * Any ROM larger than 4 MB requires the Super Street Fighter II
-     * bankswitching mapper.  Initialise all slots to the identity mapping so
-     * that normal (non-banked) ROM access works unchanged until the game writes
-     * to the bank registers at 0xA130F3..0xA130FF.
-     * Slot 0 (0x000000-0x07FFFF) is always fixed to physical bank 0.
-     */
-     gwenesis_ssf2_enabled = 0;
-     for (int i = 0; i < 8; i++) gwenesis_ssf2_banks[i] = (unsigned char)i;
-
-     if (ROM_DATA_LENGTH > 0x400000) {
-         gwenesis_ssf2_enabled = 1;
-#if !BUS_DISABLE_LOGGING
-         printf("SSF2 mapper enabled (ROM size: %d KB)\n",
-               ROM_DATA_LENGTH / 1024);
-#endif
-     }
+    gwenesis_ssf2_detect(ROM_DATA_LENGTH);
  }
 #else
 
@@ -513,22 +529,7 @@ void load_cartridge(unsigned char *buffer, size_t size)
     gwenesis_sram_detect_from_rom(&info);
     gwenesis_eeprom_autodetect(&info);
 
-    /* ------ SSF2 mapper detection ------ */
-    /*
-     * Any ROM larger than 4 MB requires the Super Street Fighter II
-     * bankswitching mapper.  Initialise all slots to the identity mapping so
-     * that normal (non-banked) ROM access works unchanged until the game writes
-     * to the bank registers at 0xA130F3..0xA130FF.
-     * Slot 0 (0x000000-0x07FFFF) is always fixed to physical bank 0.
-     */
-    gwenesis_ssf2_enabled = 0;
-    for (int i = 0; i < 8; i++) gwenesis_ssf2_banks[i] = (unsigned char)i;
-
-    if (size > 0x400000) {
-        gwenesis_ssf2_enabled = 1;
-        printf("SSF2 mapper enabled (ROM size: %zu bytes / %zu KB)\n",
-               size, size / 1024);
-    }
+    gwenesis_ssf2_detect((unsigned int)size);
 }
 
 #endif
@@ -1024,8 +1025,10 @@ void gwenesis_bus_init_memory_map(void)
   /* ------------------------------------------------------------------ */
   /* Serial EEPROM games have gwenesis_sram_enabled set (for battery save) but
    * must NOT install the parallel SRAM control register (0xA130F1), otherwise
-   * a write there would overlay SRAM byte handlers on the EEPROM pages. */
-  int sram_ctrl_enabled = gwenesis_sram_enabled && !gwenesis_eeprom_enabled;
+   * a write there would overlay SRAM byte handlers on the EEPROM pages.
+   * Everdrive SEGA SSF also owns 0xA130F1 as slot-0 bank latch (GPGX). */
+  int sram_ctrl_enabled = gwenesis_sram_enabled && !gwenesis_eeprom_enabled
+                          && !gwenesis_ssf2_extended;
   if (gwenesis_ssf2_enabled && sram_ctrl_enabled) {
     cart_time_w8  = cart_time_w_ssf2_sram;
     cart_time_w16 = cart_time_w16_ssf2_sram;
@@ -1041,7 +1044,7 @@ void gwenesis_bus_init_memory_map(void)
   }
 
   /* ------------------------------------------------------------------ */
-  /* 0x00-0x3F : ROM space (4 MB logical, up to 32 MB physical via SSF2) */
+  /* 0x00-0x3F : ROM space (4 MB logical, up to 128 MB physical via SSF) */
   /* ------------------------------------------------------------------ */
 
   /* Set .base for all 64 ROM pages — handles mirror, SSF2, QuackShot   */
@@ -1177,14 +1180,18 @@ static void cart_time_w16_sram(unsigned int address, unsigned int value)
   cart_time_w_sram(address, value >> 8);
 }
 
-/* SSF2 bank ctrl (0xA130F2-0xA130FF), no SRAM */
+/* SSF bank ctrl (0xA130F1-0xA130FF when extended; 0xA130F3-FF otherwise) */
 static void cart_time_w_ssf2(unsigned int address, unsigned int value)
 {
   unsigned int slot = (address - 0xA130F0) >> 1;
-  if (slot >= 1 && slot <= 7) {
+  unsigned int slot_min = gwenesis_ssf2_extended ? 0u : 1u;
+  if (slot >= slot_min && slot <= 7u) {
     unsigned int max_bank = (ROM_DATA_LENGTH > 0)
         ? (unsigned int)((ROM_DATA_LENGTH - 1) >> 19) : 0;
-    unsigned int bank = value & 0x3F;
+    /* Full 8-bit bank index (Everdrive extended / GPGX mapper_512k_w).
+     * Official SSF2 carts only drove 4 bits; masking to 0x3F capped ROMs at
+     * 32 MB and broke titles like Neverhood (84 MB, SEGA SSF). */
+    unsigned int bank = value & 0xFF;
     if (bank > max_bank)
       bank = max_bank;
     gwenesis_ssf2_banks[slot] = (unsigned char)bank;
@@ -1228,8 +1235,8 @@ static void cart_time_w16_ssf2_sram(unsigned int address, unsigned int value)
  * ========================================================================== */
 static unsigned int mmap_a1_read8(unsigned int address)
 {
-  /* 0xA130F0-0xA130F1: SRAM control register read */
-  if (gwenesis_sram_enabled && !gwenesis_eeprom_enabled
+  /* 0xA130F0-0xA130F1: SRAM control register read (not used on SEGA SSF) */
+  if (gwenesis_sram_enabled && !gwenesis_eeprom_enabled && !gwenesis_ssf2_extended
       && (address & 0xFFFF00) == 0xA13000
       && (address & 0xFF) >= 0xF0 && (address & 0xFF) <= 0xF1)
     return gwenesis_sram_active | (gwenesis_sram_write_protect << 1);
@@ -1241,7 +1248,7 @@ static unsigned int mmap_a1_read8(unsigned int address)
 }
 static unsigned int mmap_a1_read16(unsigned int address)
 {
-  if (gwenesis_sram_enabled && !gwenesis_eeprom_enabled
+  if (gwenesis_sram_enabled && !gwenesis_eeprom_enabled && !gwenesis_ssf2_extended
       && (address & 0xFFFF00) == 0xA13000
       && (address & 0xFF) >= 0xF0 && (address & 0xFF) <= 0xF1)
     return gwenesis_sram_active | (gwenesis_sram_write_protect << 1);
