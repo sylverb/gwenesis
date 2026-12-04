@@ -64,9 +64,22 @@ INLINE byte OpZ80(word A) { return(RAM[A>>13][A&0x1FFF]); }
 #endif
 
 #ifdef GENESIS
+/* Hybrid FAST_RDOP: keep pointer fetches for Z80 RAM ($0000-$7FFF), but
+ * never fetch opcodes from the dummy $8000-$FFFF pages.
+ *
+ * Only RdZ80() follows the 68K bank latch (+ ROM_SWAP / SSF). Pure
+ * FAST_RDOP pointed those pages at 0xFF-filled dummy RAM, so any driver
+ * that streams PCM by fetching from the bank window (Neverhood, etc.)
+ * executed RST $38 / garbage → harsh DAC noise. */
 #define FAST_RDOP
 extern byte *Z80_RAM[];
-INLINE byte OpZ80(word A) { return(Z80_RAM[A>>13][A&0x1FFF]); }
+extern byte RdZ80(word A);
+INLINE byte OpZ80(word A)
+{
+  if (A < 0x8000)
+    return Z80_RAM[A >> 13][A & 0x1FFF];
+  return RdZ80(A);
+}
 #endif
 
 /** FAST_RDOP ************************************************/
