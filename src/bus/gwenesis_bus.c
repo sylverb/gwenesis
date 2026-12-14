@@ -106,6 +106,10 @@ int           gwenesis_ssf2_enabled = 0;
 int           gwenesis_ssf2_extended = 0;
 unsigned char gwenesis_ssf2_banks[8];   /* logical slot → physical 512 KB page */
 int           gwenesis_quackshot_map = 0; /* QuackShot Rev A custom ROM wiring */
+/* Sonic & Knuckles on its own (2 MB): $200000-$3FFFFF is the lock-on slot,
+ * empty. Mirroring S&K there makes it find its own header at $200100 and
+ * show the "NO WAY?" screen instead of the game. */
+static int    gwenesis_sk_alone = 0;
 
 // TMSS
 int tmss_state = 0;
@@ -309,7 +313,8 @@ static int gwenesis_sram_autodetect_no_header(const gwenesis_rom_info_t *info)
       /* Sonic 3 & Knuckles combined — FRAM from S3 cart */
       gwenesis_sram_set_range(0x200001, 0x203FFF, 1);
       return 1;
-    }
+    }    /* S&K alone: no backup RAM, the lock-on slot stays empty */
+    return -1;
   }
 
   if (strstr(info->product, "T-113016") != NULL) {
@@ -435,6 +440,8 @@ void load_cartridge()
 
     gwenesis_rom_load_info(&info, ROM_DATA_LENGTH);
     set_region(&info);
+    gwenesis_sk_alone = strstr(info.international, "SONIC & KNUCKLES") != NULL &&
+                        info.rom_size <= 0x200000u;
 
     /* QuackShot Rev A (00004054-01, checksum A4B3) needs custom ROM wiring. */
     gwenesis_quackshot_map = 0;
@@ -485,6 +492,8 @@ void load_cartridge(unsigned char *buffer, size_t size)
 
     gwenesis_rom_load_info(&info, size);
     set_region(&info);
+    gwenesis_sk_alone = strstr(info.international, "SONIC & KNUCKLES") != NULL &&
+                        info.rom_size <= 0x200000u;
 
     // Copy file contents to CPU ROM memory
     if (size > MAX_ROM_SIZE) {
@@ -1060,6 +1069,17 @@ void gwenesis_bus_init_memory_map(void)
     m68k.memory_map[i].read16  = mmap_rom_read16;
     m68k.memory_map[i].write8  = mmap_rom_write8;
     m68k.memory_map[i].write16 = mmap_rom_write16;
+  }
+
+  /* Sonic & Knuckles alone: nothing in the lock-on slot */
+  if (gwenesis_sk_alone) {
+    for (i = 0x20; i < 0x40; i++) {
+      m68k.memory_map[i].base    = NULL;
+      m68k.memory_map[i].read8   = mmap_openbus_read8;
+      m68k.memory_map[i].read16  = mmap_openbus_read16;
+      m68k.memory_map[i].write8  = mmap_openbus_write8;
+      m68k.memory_map[i].write16 = mmap_openbus_write16;
+    }
   }
 
   /* If SRAM is active, overlay the SRAM pages */
